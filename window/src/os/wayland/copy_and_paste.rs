@@ -12,7 +12,9 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 
 use crate::{Clipboard, ConnectionOps};
 
-use super::data_device::TEXT_MIME_TYPE;
+use super::data_device::{
+    is_text_mime_type, pick_text_mime_type, TEXT_MIME_TYPE, TEXT_MIME_TYPES,
+};
 use super::state::WaylandState;
 
 /// Holds the most recent clipboard offer received from another Wayland client.
@@ -46,24 +48,21 @@ impl CopyPasteOffer {
             None
         };
 
-        match primary_selection {
-            Some(primary_selection) => {
-                let offer = primary_selection
-                    .data()
-                    .selection_offer()
-                    .ok_or_else(|| anyhow!("no primary selection offer"))?;
-                let pipe = offer.receive(TEXT_MIME_TYPE.to_string())?;
-                Ok(pipe)
-            }
-            None => {
-                let offer = self
-                    .data_offer
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("no data offer"))?;
-                let pipe = offer.receive(TEXT_MIME_TYPE.to_string())?;
-                Ok(pipe)
-            }
-        }
+        let offer = match primary_selection {
+            Some(primary_selection) => primary_selection
+                .data()
+                .selection_offer()
+                .ok_or_else(|| anyhow!("no primary selection offer"))?,
+            None => self
+                .data_offer
+                .as_ref()
+                .ok_or_else(|| anyhow!("no data offer"))?
+                .clone(),
+        };
+        let mime = offer
+            .with_mime_types(pick_text_mime_type)
+            .ok_or_else(|| anyhow!("no text mime type in data offer"))?;
+        Ok(offer.receive(mime)?)
     }
 
     /// Claims clipboard ownership and advertises `data` as the current selection.
@@ -82,7 +81,7 @@ impl CopyPasteOffer {
         match primary_selection {
             Some(primary_selection) => {
                 let manager = wayland_state.primary_selection_manager.as_ref().unwrap();
-                let source = manager.create_selection_source(&qh, [TEXT_MIME_TYPE]);
+                let source = manager.create_selection_source(&qh, TEXT_MIME_TYPES);
                 source.set_selection(&primary_selection, last_serial);
                 wayland_state
                     .primary_selection_source
@@ -92,7 +91,7 @@ impl CopyPasteOffer {
                 let data_device = &wayland_state.data_device;
                 let source = wayland_state
                     .data_device_manager_state
-                    .create_copy_paste_source(&qh, vec![TEXT_MIME_TYPE]);
+                    .create_copy_paste_source(&qh, TEXT_MIME_TYPES);
                 source.set_selection(data_device.as_ref().unwrap(), last_serial);
                 wayland_state.copy_paste_source.replace((source, data));
             }
@@ -102,6 +101,11 @@ impl CopyPasteOffer {
     /// Stores the latest selection offer from the compositor, replacing any previous one.
     pub(super) fn confirm_selection(&mut self, offer: SelectionOffer) {
         self.data_offer.replace(offer);
+    }
+
+    /// Drops the current selection offer.
+    pub(super) fn clear_selection(&mut self) {
+        self.data_offer.take();
     }
 }
 
@@ -168,7 +172,7 @@ impl PrimarySelectionSourceHandler for WaylandState {
         mime: String,
         write_pipe: toolkit::data_device_manager::WritePipe,
     ) {
-        if mime != TEXT_MIME_TYPE {
+        if !is_text_mime_type(&mime) {
             return;
         };
 

@@ -1,0 +1,74 @@
+name: build-uos
+
+on:
+  push:
+    branches:
+      - uos
+    tags:
+      - "uos-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-uos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-uos:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Cache cargo, rustup and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/cargo
+            .cache/rustup
+            target
+          key: uos-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            uos-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            uos-${{ runner.os }}-
+
+      - name: Build in Debian 10 (glibc 2.28)
+        run: |
+          mkdir -p .cache/cargo .cache/rustup
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -v "$GITHUB_WORKSPACE/.cache/cargo:/root/.cargo" \
+            -v "$GITHUB_WORKSPACE/.cache/rustup:/root/.rustup" \
+            -w /src \
+            -e CI=true \
+            -e GITHUB_ACTIONS=true \
+            debian:10 bash ci/build-uos.sh
+
+      - name: List packages
+        run: ls -lh wezterm-*.deb wezterm-*.tar.xz
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wezterm-uos-arm64
+          path: |
+            wezterm-*.deb
+            wezterm-*.tar.xz
+          if-no-files-found: error
+
+      - name: Publish GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" wezterm-*.deb wezterm-*.tar.xz --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" wezterm-*.deb wezterm-*.tar.xz \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi

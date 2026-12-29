@@ -15,7 +15,45 @@ use super::drag_and_drop::{DragAndDropSession, WindowAndPipe};
 use super::state::WaylandState;
 
 pub(super) const TEXT_MIME_TYPE: &str = "text/plain;charset=utf-8";
+pub(super) const PLAIN_TEXT_MIME_TYPE: &str = "text/plain";
+pub(super) const TEXT_MIME_TYPES: [&str; 2] = [TEXT_MIME_TYPE, PLAIN_TEXT_MIME_TYPE];
 pub(super) const URI_MIME_TYPE: &str = "text/uri-list";
+
+/// Returns true if `mime` is a plain text MIME type that we can interpret as UTF-8.
+///
+/// Many Wayland clients (for example opencode's native clipboard) only advertise
+/// `text/plain`, without an explicit charset. Treat a missing charset as UTF-8,
+/// and accept `charset=utf-8` case-insensitively.
+pub(super) fn is_text_mime_type(mime: &str) -> bool {
+    let mut parts = mime.split(';');
+    if !parts
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("text/plain")
+    {
+        return false;
+    }
+
+    parts.all(|param| match param.split_once('=') {
+        Some((key, value)) if key.trim().eq_ignore_ascii_case("charset") => {
+            let value = value.trim().trim_matches('"');
+            value.eq_ignore_ascii_case("utf-8") || value.eq_ignore_ascii_case("utf8")
+        }
+        _ => true,
+    })
+}
+
+/// Picks the best UTF-8 plain text MIME type from an offer's advertised types.
+/// Prefers an explicit charset over a bare `text/plain`.
+pub(super) fn pick_text_mime_type(mime_types: &[String]) -> Option<String> {
+    let is_explicit = |mime: &str| mime.contains(';');
+    mime_types
+        .iter()
+        .filter(|mime| is_text_mime_type(mime))
+        .max_by_key(|mime| is_explicit(mime))
+        .cloned()
+}
 
 impl DataDeviceHandler for WaylandState {
     fn enter(
@@ -113,16 +151,22 @@ impl DataDeviceHandler for WaylandState {
                 return;
             }
         };
-        if let Some(offer) = offer {
-            if !offer.with_mime_types(|mime_types| mime_types.iter().any(|s| s == TEXT_MIME_TYPE)) {
-                return;
+        let mut copy_paste_offer = self.copy_paste_offer.lock().unwrap();
+        match offer {
+            Some(offer)
+                if offer.with_mime_types(|mime_types| {
+                    mime_types.iter().any(|s| is_text_mime_type(s))
+                }) =>
+            {
+                // The compositor sends the selection event once per client.
+                // ref: https://github.com/wezterm/wezterm/issues/6685
+                copy_paste_offer.confirm_selection(offer);
             }
-            // The compositor sends the selection event once per client.
-            // ref: https://github.com/wezterm/wezterm/issues/6685
-            self.copy_paste_offer
-                .lock()
-                .unwrap()
-                .confirm_selection(offer);
+            _ => {
+                // The selection was cleared or contains no text we can read.
+                // Drop the previous offer so that we don't paste stale data.
+                copy_paste_offer.clear_selection();
+            }
         }
     }
 
@@ -194,7 +238,7 @@ impl DataSourceHandler for WaylandState {
         mime: String,
         fd: WritePipe,
     ) {
-        if mime != TEXT_MIME_TYPE {
+        if !is_text_mime_type(&mime) {
             return;
         }
 
