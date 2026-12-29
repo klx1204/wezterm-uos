@@ -10,6 +10,8 @@ export HOME="${HOME:-/root}"
 # build environment keeps glibc 2.28, matching UOS 20.
 cat >/etc/apt/sources.list <<'EOF'
 deb http://archive.debian.org/debian buster main
+deb http://archive.debian.org/debian buster-updates main
+deb http://archive.debian.org/debian-security buster/updates main
 EOF
 printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' >/etc/apt/apt.conf.d/99archive
 
