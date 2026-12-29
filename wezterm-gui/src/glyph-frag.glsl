@@ -1,6 +1,8 @@
 // This is the Glyph fragment shader.
 // It is responsible for laying down the glyph graphics on top of the other layers.
+#ifdef WEZTERM_DUAL_SOURCE_BLENDING
 #extension GL_EXT_blend_func_extended: enable
+#endif
 precision highp float;
 
 in float o_has_color;
@@ -11,10 +13,15 @@ in vec4 o_fg_color_alt;
 in float o_fg_color_mix;
 
 // The color + alpha
+#ifdef WEZTERM_DUAL_SOURCE_BLENDING
 layout(location=0, index=0) out vec4 color;
 // Individual alpha channels for RGBA in color, used for subpixel
 // antialiasing blending
 layout(location=0, index=1) out vec4 colorMask;
+#else
+out vec4 color;
+vec4 colorMask;
+#endif
 
 uniform vec3 foreground_text_hsb;
 uniform sampler2D atlas_nearest_sampler;

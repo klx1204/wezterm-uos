@@ -575,6 +575,7 @@ pub struct RenderState {
     pub glyph_cache: RefCell<GlyphCache>,
     pub util_sprites: UtilSprites,
     pub glyph_prog: Option<glium::Program>,
+    pub dual_source_blending: bool,
     pub layers: RefCell<Vec<Rc<RenderLayer>>>,
 }
 
@@ -590,11 +591,13 @@ impl RenderState {
             let result = UtilSprites::new(&mut *glyph_cache.borrow_mut(), metrics);
             match result {
                 Ok(util_sprites) => {
-                    let glyph_prog = match &context {
+                    let (glyph_prog, dual_source_blending) = match &context {
                         RenderContext::Glium(context) => {
-                            Some(Self::compile_prog(&context, Self::glyph_shader)?)
+                            let (prog, dual_source_blending) =
+                                Self::compile_prog(&context, Self::glyph_shader)?;
+                            (Some(prog), dual_source_blending)
                         }
-                        RenderContext::WebGpu(_) => None,
+                        RenderContext::WebGpu(_) => (None, false),
                     };
 
                     let main_layer = Rc::new(RenderLayer::new(&context, 1024, 0)?);
@@ -604,6 +607,7 @@ impl RenderState {
                         glyph_cache,
                         util_sprites,
                         glyph_prog,
+                        dual_source_blending,
                         layers: RefCell::new(vec![main_layer]),
                     });
                 }
@@ -671,44 +675,69 @@ impl RenderState {
 
     fn compile_prog(
         context: &Rc<GliumContext>,
-        fragment_shader: fn(&str) -> (String, String),
-    ) -> anyhow::Result<glium::Program> {
+        fragment_shader: fn(&str, bool) -> (String, String),
+    ) -> anyhow::Result<(glium::Program, bool)> {
         let mut errors = vec![];
 
         let caps = context.get_capabilities();
         log::trace!("Compiling shader. context.capabilities.srgb={}", caps.srgb);
 
         for version in &["330 core", "330", "320 es", "300 es"] {
-            let (vertex_shader, fragment_shader) = fragment_shader(version);
-            let source = glium::program::ProgramCreationInput::SourceCode {
-                vertex_shader: &vertex_shader,
-                fragment_shader: &fragment_shader,
-                outputs_srgb: true,
-                tessellation_control_shader: None,
-                tessellation_evaluation_shader: None,
-                transform_feedback_varyings: None,
-                uses_point_size: false,
-                geometry_shader: None,
+            // Dual source blending is part of desktop GL 3.3, but on GLES
+            // it requires GL_EXT_blend_func_extended, which some drivers
+            // (notably Mali) don't implement. Try the dual source variant
+            // first for desktop GL, then fall back to the single-output
+            // shader and regular alpha blending.
+            let attempts: &[bool] = if version.contains("es") {
+                &[false]
+            } else {
+                &[true, false]
             };
-            match glium::Program::new(context, source) {
-                Ok(prog) => {
-                    return Ok(prog);
-                }
-                Err(err) => errors.push(format!("shader version: {}: {:#}", version, err)),
-            };
+            for &dual_source in attempts {
+                let (vertex_shader, fragment_shader) = fragment_shader(version, dual_source);
+                let source = glium::program::ProgramCreationInput::SourceCode {
+                    vertex_shader: &vertex_shader,
+                    fragment_shader: &fragment_shader,
+                    outputs_srgb: true,
+                    tessellation_control_shader: None,
+                    tessellation_evaluation_shader: None,
+                    transform_feedback_varyings: None,
+                    uses_point_size: false,
+                    geometry_shader: None,
+                };
+                match glium::Program::new(context, source) {
+                    Ok(prog) => {
+                        return Ok((prog, dual_source));
+                    }
+                    Err(err) => errors.push(format!(
+                        "shader version: {} (dual_source={}): {:#}",
+                        version, dual_source, err
+                    )),
+                };
+            }
         }
 
         anyhow::bail!("Failed to compile shaders: {}", errors.join("\n"))
     }
 
-    fn glyph_shader(version: &str) -> (String, String) {
+    fn glyph_shader(version: &str, dual_source: bool) -> (String, String) {
+        let define = if dual_source {
+            "#define WEZTERM_DUAL_SOURCE_BLENDING 1\n"
+        } else {
+            ""
+        };
         (
             format!(
                 "#version {}\n{}",
                 version,
                 include_str!("glyph-vertex.glsl")
             ),
-            format!("#version {}\n{}", version, include_str!("glyph-frag.glsl")),
+            format!(
+                "#version {}\n{}{}",
+                version,
+                define,
+                include_str!("glyph-frag.glsl")
+            ),
         )
     }
 

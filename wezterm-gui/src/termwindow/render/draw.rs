@@ -240,7 +240,8 @@ impl crate::TermWindow {
                 let (vertex_count, index_count) = vb.vertex_index_count();
                 if vertex_count > 0 {
                     let vertices = vb.current_vb_mut();
-                    let subpixel_aa = use_subpixel && idx == 1;
+                    let subpixel_aa =
+                        use_subpixel && idx == 1 && gl_state.dual_source_blending;
 
                     let mut uniforms = UniformBuilder::default();
 
