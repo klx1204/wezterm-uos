@@ -12,9 +12,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 
 use crate::{Clipboard, ConnectionOps};
 
-use super::data_device::{
-    is_text_mime_type, pick_text_mime_type, TEXT_MIME_TYPE, TEXT_MIME_TYPES,
-};
+use super::data_device::{is_text_mime_type, pick_text_mime_type, TEXT_MIME_TYPES};
 use super::state::WaylandState;
 
 /// Holds the most recent clipboard offer received from another Wayland client.
@@ -48,21 +46,28 @@ impl CopyPasteOffer {
             None
         };
 
-        let offer = match primary_selection {
-            Some(primary_selection) => primary_selection
-                .data()
-                .selection_offer()
-                .ok_or_else(|| anyhow!("no primary selection offer"))?,
-            None => self
-                .data_offer
-                .as_ref()
-                .ok_or_else(|| anyhow!("no data offer"))?
-                .clone(),
-        };
-        let mime = offer
-            .with_mime_types(pick_text_mime_type)
-            .ok_or_else(|| anyhow!("no text mime type in data offer"))?;
-        Ok(offer.receive(mime)?)
+        match primary_selection {
+            Some(primary_selection) => {
+                let offer = primary_selection
+                    .data()
+                    .selection_offer()
+                    .ok_or_else(|| anyhow!("no primary selection offer"))?;
+                let mime = offer
+                    .with_mime_types(pick_text_mime_type)
+                    .ok_or_else(|| anyhow!("no text mime type in primary selection offer"))?;
+                Ok(offer.receive(mime)?)
+            }
+            None => {
+                let offer = self
+                    .data_offer
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("no data offer"))?;
+                let mime = offer
+                    .with_mime_types(pick_text_mime_type)
+                    .ok_or_else(|| anyhow!("no text mime type in data offer"))?;
+                Ok(offer.receive(mime)?)
+            }
+        }
     }
 
     /// Claims clipboard ownership and advertises `data` as the current selection.
